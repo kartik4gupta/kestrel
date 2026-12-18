@@ -31,6 +31,9 @@ struct SimConfig {
   double total_outage_rate = 0.01;  // every node loses power at once
   uint64_t downtime_max_us = 3'000'000;
   uint64_t partition_max_us = 4'000'000;
+  // chance that a crash or an isolation goes after the current leader rather
+  // than a random node. leaders are where the interesting state is.
+  double leader_bias = 0.3;
 
   // raft + app
   int election_min_ticks = 15;

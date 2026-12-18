@@ -609,6 +609,14 @@ class World {
 
   // ---- faults -----------------------------------------------------------------------
 
+  // the up node that believes it leads the highest term, if any
+  Server* current_leader() {
+    Server* best = nullptr;
+    for (Server& s : servers_)
+      if (s.up && s.node->role() == raft::Role::Leader && (!best || s.node->term() > best->node->term())) best = &s;
+    return best;
+  }
+
   std::vector<Server*> up_servers() {
     std::vector<Server*> v;
     for (Server& s : servers_)
@@ -622,6 +630,7 @@ class World {
       auto up = up_servers();
       if (!up.empty()) {
         Server* s = up[rng_.below(up.size())];
+        if (Server* l = current_leader(); l && rng_.chance(cfg_.leader_bias)) s = l;
         crash(*s);
         schedule_restart(*s);
       }
@@ -663,7 +672,8 @@ class World {
       }
       trace("PARTITION split %s", desc.c_str());
     } else if (mode == 1) {
-      const int x = static_cast<int>(rng_.range(1, n));
+      int x = static_cast<int>(rng_.range(1, n));
+      if (Server* l = current_leader(); l && rng_.chance(cfg_.leader_bias)) x = static_cast<int>(l->id);
       for (int b = 1; b <= n; ++b) blocked_[x][b] = blocked_[b][x] = b != x;
       trace("PARTITION isolate n%d", x);
     } else {
@@ -820,6 +830,7 @@ SimConfig effective(const SimConfig& base) {
   c.heartbeat_ticks = static_cast<int>(pick({1, 3}));
   c.max_batch = static_cast<size_t>(pick({1, 4, 16, 64}));
   c.snapshot_every = static_cast<uint64_t>(pick({16, 128, 1024}));
+  c.leader_bias = pick({0.0, 0.3, 0.8});
   c.pre_vote = r.chance(0.75);
   c.check_quorum = r.chance(0.75);
   return c;
@@ -829,9 +840,9 @@ std::string describe(const SimConfig& c) {
   char buf[512];
   std::snprintf(buf, sizeof buf,
                 "nodes=%d clients=%d drop=%.2f dup=%.2f lat<=%llums skew=%.2f crash/s=%.2f outage/s=%.2f "
-                "down<=%llums part/s=%.2f election=%d-%d hb=%d batch=%zu snap=%llu prevote=%d checkquorum=%d",
+                "down<=%llums part/s=%.2f leader-bias=%.1f election=%d-%d hb=%d batch=%zu snap=%llu prevote=%d checkquorum=%d",
                 c.nodes, c.clients, c.drop, c.duplicate, (unsigned long long)(c.latency_max_us / 1000), c.clock_skew,
-                c.crash_rate, c.total_outage_rate, (unsigned long long)(c.downtime_max_us / 1000), c.partition_rate,
+                c.crash_rate, c.total_outage_rate, (unsigned long long)(c.downtime_max_us / 1000), c.partition_rate, c.leader_bias,
                 c.election_min_ticks, c.election_max_ticks, c.heartbeat_ticks, c.max_batch,
                 (unsigned long long)c.snapshot_every, c.pre_vote, c.check_quorum);
   return buf;
