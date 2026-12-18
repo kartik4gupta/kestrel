@@ -45,8 +45,17 @@ struct SimConfig {
   raft::Bugs bugs;
   bool dedup = true;
 
+  // swarm testing: derive the environment (cluster size, loss, latency, fault
+  // rates, timeouts, batch sizes...) from the seed as well, so a sweep covers
+  // many different worlds instead of one world many times
+  bool swarm = true;
+
   bool trace = false;
 };
+
+// the config a seed actually runs with once swarm knobs are applied
+SimConfig effective(const SimConfig& cfg);
+std::string describe(const SimConfig& cfg);
 
 struct Stats {
   uint64_t events = 0;

@@ -158,6 +158,7 @@ class World {
   }
 
   Result run() {
+    trace("config: %s", describe(cfg_).c_str());
     for (Server& s : servers_) start(s);
     for (size_t i = 0; i < clients_.size(); ++i) {
       Ev e;
@@ -768,8 +769,49 @@ class World {
 
 }  // namespace
 
+SimConfig effective(const SimConfig& base) {
+  if (!base.swarm) return base;
+  SimConfig c = base;
+  Rng r(base.seed ^ 0xa0761d6478bd642fULL);
+  auto pick = [&r](std::initializer_list<double> xs) { return *(xs.begin() + r.below(xs.size())); };
+  c.nodes = static_cast<int>(pick({3, 3, 5, 5, 5, 7}));
+  c.clients = static_cast<int>(pick({1, 4, 6, 12}));
+  c.drop = pick({0.0, 0.01, 0.03, 0.10});
+  c.duplicate = pick({0.0, 0.02, 0.10});
+  c.latency_max_us = static_cast<uint64_t>(pick({2'000, 12'000, 40'000}));
+  c.clock_skew = pick({0.0, 0.15, 0.40});
+  c.crash_rate = pick({0.0, 0.25, 1.0, 3.0});
+  c.total_outage_rate = pick({0.0, 0.01, 0.1});
+  // very short downtimes matter: a node that restarts within one election
+  // round is exactly what exposes lost votes
+  c.downtime_max_us = static_cast<uint64_t>(pick({30'000, 300'000, 3'000'000}));
+  c.partition_rate = pick({0.0, 0.3, 1.0});
+  c.partition_max_us = static_cast<uint64_t>(pick({300'000, 4'000'000}));
+  c.election_min_ticks = static_cast<int>(pick({10, 15}));
+  // a narrow window means candidates time out together and split the vote
+  c.election_max_ticks = c.election_min_ticks + static_cast<int>(pick({2, 5, 15}));
+  c.heartbeat_ticks = static_cast<int>(pick({1, 3}));
+  c.max_batch = static_cast<size_t>(pick({1, 4, 16, 64}));
+  c.snapshot_every = static_cast<uint64_t>(pick({16, 128, 1024}));
+  c.pre_vote = r.chance(0.75);
+  c.check_quorum = r.chance(0.75);
+  return c;
+}
+
+std::string describe(const SimConfig& c) {
+  char buf[512];
+  std::snprintf(buf, sizeof buf,
+                "nodes=%d clients=%d drop=%.2f dup=%.2f lat<=%llums skew=%.2f crash/s=%.2f outage/s=%.2f "
+                "down<=%llums part/s=%.2f election=%d-%d hb=%d batch=%zu snap=%llu prevote=%d checkquorum=%d",
+                c.nodes, c.clients, c.drop, c.duplicate, (unsigned long long)(c.latency_max_us / 1000), c.clock_skew,
+                c.crash_rate, c.total_outage_rate, (unsigned long long)(c.downtime_max_us / 1000), c.partition_rate,
+                c.election_min_ticks, c.election_max_ticks, c.heartbeat_ticks, c.max_batch,
+                (unsigned long long)c.snapshot_every, c.pre_vote, c.check_quorum);
+  return buf;
+}
+
 Result run(const SimConfig& cfg) {
-  World w(cfg);
+  World w(effective(cfg));
   return w.run();
 }
 

@@ -33,6 +33,9 @@ void usage(const char* argv0) {
                "  --chaos SEC          length of the fault-injection phase (default 30)\n"
                "  --settle SEC         healed phase that must converge (default 15)\n"
                "  --drop P             message drop probability (default 0.03)\n"
+               "  --no-swarm           use one fixed environment instead of per-seed random knobs\n"
+               "                       (implied by --nodes, --clients, --drop, --no-prevote,\n"
+               "                       --no-check-quorum)\n"
                "  --no-prevote         disable PreVote\n"
                "  --no-check-quorum    disable CheckQuorum\n"
                "  --bug NAME           plant a bug: commit-old-terms, forget-vote, no-dedup, skip-noop\n"
@@ -87,18 +90,25 @@ int main(int argc, char** argv) {
       jobs = static_cast<unsigned>(std::max(1, std::atoi(argv[++i])));
     } else if (arg("--nodes")) {
       cfg.nodes = std::atoi(argv[++i]);
+      cfg.swarm = false;
     } else if (arg("--clients")) {
       cfg.clients = std::atoi(argv[++i]);
+      cfg.swarm = false;
     } else if (arg("--chaos")) {
       cfg.chaos_us = static_cast<uint64_t>(std::atof(argv[++i]) * 1e6);
     } else if (arg("--settle")) {
       cfg.settle_us = static_cast<uint64_t>(std::atof(argv[++i]) * 1e6);
     } else if (arg("--drop")) {
       cfg.drop = std::atof(argv[++i]);
+      cfg.swarm = false;
+    } else if (!std::strcmp(argv[i], "--no-swarm")) {
+      cfg.swarm = false;
     } else if (!std::strcmp(argv[i], "--no-prevote")) {
       cfg.pre_vote = false;
+      cfg.swarm = false;
     } else if (!std::strcmp(argv[i], "--no-check-quorum")) {
       cfg.check_quorum = false;
+      cfg.swarm = false;
     } else if (arg("--bug")) {
       const std::string b = argv[++i];
       if (b == "commit-old-terms") cfg.bugs.commit_old_terms = true;
@@ -130,6 +140,7 @@ int main(int argc, char** argv) {
     const sim::Result r = sim::run(cfg);
     const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     std::printf("seed %llu: %s\n", (unsigned long long)lo, r.ok ? "ok" : "FAILED");
+    std::printf("  %s\n", sim::describe(sim::effective(cfg)).c_str());
     if (!r.ok) std::printf("  at %.6fs: %s\n", static_cast<double>(r.violation_at_us) / 1e6, r.violation.c_str());
     std::printf("  fingerprint %016llx\n", (unsigned long long)r.fingerprint);
     print_stats(r.stats, wall);
