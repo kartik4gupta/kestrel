@@ -25,6 +25,7 @@ endif()
 add_library(kestrel
   src/kestrel/engine/order_book.cpp
   src/kestrel/engine/reference_book.cpp
+  src/kestrel/engine/exchange.cpp
 )
 target_include_directories(kestrel PUBLIC src)
 
@@ -38,6 +39,7 @@ add_executable(kestrel-tests
   tests/id_map_test.cpp
   tests/order_book_test.cpp
   tests/book_fuzz_test.cpp
+  tests/exchange_test.cpp
 )
 target_link_libraries(kestrel-tests PRIVATE kestrel)
 add_test(NAME unit COMMAND kestrel-tests)
