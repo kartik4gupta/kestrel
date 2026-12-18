@@ -42,6 +42,9 @@ jobs:
       - name: sanitizer sweep
         if: matrix.config == 'asan' && github.event_name != 'schedule'
         run: ./build/kestrel-sim --seeds 0:40
+      - name: kill -9 the leader of a real 3-node cluster
+        if: github.event_name != 'schedule'
+        run: scripts/failover_demo.sh build
       - name: bench smoke
         if: matrix.config == 'release' && github.event_name != 'schedule'
         run: ./build/kestrel-bench --ops 300000 --reference

@@ -28,6 +28,8 @@ add_library(kestrel
   src/kestrel/engine/exchange.cpp
   src/kestrel/raft/node.cpp
   src/kestrel/raft/file_storage.cpp
+  src/kestrel/raft/codec.cpp
+  src/kestrel/net/wire.cpp
   src/kestrel/sim/sim.cpp
 )
 target_include_directories(kestrel PUBLIC src)
@@ -40,6 +42,12 @@ target_link_libraries(kestrel-bench PRIVATE kestrel)
 add_executable(kestrel-sim tools/sim_main.cpp)
 target_link_libraries(kestrel-sim PRIVATE kestrel Threads::Threads)
 
+add_executable(kestreld tools/kestreld.cpp)
+target_link_libraries(kestreld PRIVATE kestrel)
+
+add_executable(kestrel-load tools/load_main.cpp)
+target_link_libraries(kestrel-load PRIVATE kestrel)
+
 enable_testing()
 add_executable(kestrel-tests
   tests/test_main.cpp
@@ -51,6 +59,7 @@ add_executable(kestrel-tests
   tests/raft_test.cpp
   tests/sim_test.cpp
   tests/file_storage_test.cpp
+  tests/codec_test.cpp
 )
 target_link_libraries(kestrel-tests PRIVATE kestrel)
 add_test(NAME unit COMMAND kestrel-tests)

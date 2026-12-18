@@ -17,13 +17,32 @@ simulated 450000 cluster-seconds in 203.0s wall (2217x real time, 2 threads)
 
 It didn't start out at zero, though. See [bugs the simulator found](#bugs-the-simulator-found).
 
+The same `raft::Node` and `Exchange` also run as real processes over TCP, with an on-disk WAL. Here is a 3-node cluster losing its leader to `kill -9` under load (`scripts/failover_demo.sh`):
+
+```
+t=  4.0s    23657 ops/s  p50   0.62ms  p99    1.79ms  retries 0  redirects 10  leader n1
+>>> kill -9 leader n1
+t=  5.0s    19043 ops/s  p50   0.47ms  p99    1.28ms  retries 16  redirects 10  leader n2
+t=  6.0s    31129 ops/s  p50   0.49ms  p99    1.31ms  retries 16  redirects 10  leader n2
+>>> restarting n1 from its data directory
+...
+380792 ops acked in 14.0s (27199 ops/s), 16 clients
+latency: p50 0.53ms  p90 0.78ms  p99 1.63ms  max 402.53ms
+timeouts/retries 16, not-leader redirects 10, answered from session table 16
+all 3 nodes converged: applied 380825, digest e5df3d198b1574f4
+```
+
+All 16 requests in flight at the time of the kill had already reached a majority. The new leader committed them, and the clients' retries were answered from the session table, so each order executed exactly once.
+
 ## Layout
 
 ```
 src/kestrel/engine/   order book, reference book, replicated exchange state machine
 src/kestrel/raft/     Raft as a pure state machine, storage interface, on-disk WAL
 src/kestrel/sim/      deterministic cluster simulator and invariant checkers
-tools/                kestrel-sim, kestrel-bench
+src/kestrel/net/      framing + sockets for the real cluster
+tools/                kestrel-sim, kestrel-bench, kestreld (server), kestrel-load
+scripts/              failover_demo.sh
 tests/                unit tests, differential fuzzing, Raft scenarios
 docs/design.md        the longer version of this README
 ```
@@ -113,6 +132,20 @@ Machine: a shared 2-vCPU cloud VM (Xeon @ 2.30GHz), GCC 13.3, `-O3`, single-thre
 
 One lesson from getting here: the first version was barely faster than `std::map`. The id hash table was preallocated for the worst case (2M slots for 1M max orders) while only about 2k orders were ever live, so every probe was a cache miss. It now grows on demand.
 
+## Running a real cluster
+
+```
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
+CL=1=127.0.0.1:7001,2=127.0.0.1:7002,3=127.0.0.1:7003
+for i in 1 2 3; do ./build/kestreld --id $i --cluster $CL --data ./data/n$i & done
+./build/kestrel-load --cluster $CL --clients 16 --duration 10
+./build/kestrel-load --cluster $CL --status
+```
+
+`kestreld` is a single-threaded `poll()` loop around the same `raft::Node` and `Exchange` the simulator drives, with `FileStorage` underneath. Client requests that arrive in the same loop iteration are proposed as one batch (group commit: one fsync, one round of appends). `kestrel-load` keeps one request outstanding per client and retries the same `(client, seq)` on another node after a not-leader reply or a 400ms timeout. When the run ends it waits for every node to report the same applied index and state digest.
+
+On the 2-vCPU VM above, with all three nodes on one machine, a 16-client run sustains about 25k replicated orders/s at 0.6ms p50 and 1.8ms p99. Treat that as the cost of the software path (Raft, TCP, the exchange), not of durability: `fdatasync` in this sandbox returns in about 0.1µs, so it clearly isn't reaching a physical disk. On a real SSD each fsync costs tens of microseconds to milliseconds, which is what group commit is for.
+
 ## Building
 
 ```
@@ -125,11 +158,11 @@ cmake --build build -j
 ./build/kestrel-bench --profile deep --reference
 ```
 
-`-DKESTREL_SANITIZE=ON` builds with ASan and UBSan. CI runs the tests in both configurations plus a seed sweep on every push.
+`-DKESTREL_SANITIZE=ON` builds with ASan and UBSan. On every push, CI runs the tests in both configurations, a seed sweep, a determinism check, and the kill-9 failover demo against real processes.
 
 ## What it doesn't do (yet)
 
-- **No network transport.** `raft::Node` has no I/O, so this is "only" a TCP event loop, but it isn't written yet. The cluster runs inside the simulator. A single node can run on real disk through `FileStorage`.
+- **The transport is bare.** It's plain TCP with no TLS or authentication, one thread per node, and peers reconnect on a fixed 200ms backoff.
 - **The simulator's disk model is simpler than the real disk.** In the simulator a crash loses exactly what wasn't synced. Torn writes and bit flips are tested directly against `FileStorage`, but the simulator doesn't inject them into a running cluster yet.
 - **Static membership.** No joint consensus or learners.
 - **Snapshots are sent whole.** That's fine for a book with a few thousand orders, but would need chunking for a real one.
