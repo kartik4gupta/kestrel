@@ -44,6 +44,7 @@ using raft::NodeId;
 using raft::Term;
 
 constexpr uint64_t kClientTimeoutUs = 400'000;
+constexpr size_t kMaxQueued = 500'000;
 
 struct Request {
   uint64_t client = 0;
@@ -195,6 +196,14 @@ class World {
 
   void schedule(uint64_t delay, Ev e) { schedule_at(now_ + delay, std::move(e)); }
   void schedule_at(uint64_t at, Ev e) {
+    // a healthy run keeps a few thousand events queued. hundreds of thousands
+    // means something is multiplying messages (a retransmit loop, a response
+    // that triggers more than one request...) and the run would eventually
+    // eat all memory, so treat it as a failure in its own right
+    if (heap_.size() > kMaxQueued) {
+      fail(fmt("message explosion: %zu events queued", heap_.size()));
+      return;
+    }
     e.at = at;
     e.order = order_++;
     heap_.push_back(std::move(e));
