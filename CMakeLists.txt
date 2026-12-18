@@ -27,6 +27,7 @@ add_library(kestrel
   src/kestrel/engine/reference_book.cpp
   src/kestrel/engine/exchange.cpp
   src/kestrel/raft/node.cpp
+  src/kestrel/raft/file_storage.cpp
   src/kestrel/sim/sim.cpp
 )
 target_include_directories(kestrel PUBLIC src)
@@ -49,6 +50,7 @@ add_executable(kestrel-tests
   tests/exchange_test.cpp
   tests/raft_test.cpp
   tests/sim_test.cpp
+  tests/file_storage_test.cpp
 )
 target_link_libraries(kestrel-tests PRIVATE kestrel)
 add_test(NAME unit COMMAND kestrel-tests)

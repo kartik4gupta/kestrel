@@ -134,9 +134,22 @@ Orders sit in one `std::vector<Order>` pool sized for `max_orders`, with a LIFO 
 
 `OrderId → slot` uses linear probing with backward-shift deletion. There are no tombstones, so lookups stay short after any number of cancels, and the table grows at load factor 0.5. It used to be preallocated for `max_orders`. That made every probe a cache miss, because 2M slots were spread over 25MB while only about 2k orders were live, and the whole book ran barely faster than the `std::map` version. That's a good reminder that "preallocate everything" is advice about allocation, not about memory locality.
 
-## 6. Known gaps
+## 6. On-disk storage
 
-- **No torn writes or bit flips.** The disk model only loses unsynced writes. A real WAL needs checksums and a recovery path, and the simulator would need to inject torn and corrupted writes to test them.
+`FileStorage` keeps three files: `hardstate`, `snapshot` and `wal`. Every file's contents are framed as `[len][crc32c][payload]`, so a torn or flipped write is always detectable.
+
+- **WAL records** are `Append(entry)`, `Truncate(from)` and, at the head of a rewritten log, `Base(snapshot_index)`. Recovery replays records until the first short or bad one. It then truncates the file there, so new records never land behind garbage. That's safe because nothing past the last `fdatasync` was ever acknowledged.
+- **Sync order:** the hard state goes first, then the log. A crash in between can lose new entries, which were never acknowledged, but can never leave the log holding an entry from a term newer than the persisted current term.
+- **Hard state and snapshot** are replaced atomically: write `name.tmp`, fsync it, `rename` it over the old file, fsync the directory.
+- **The snapshot crash window.** Installing a snapshot replaces two files, the snapshot and then the WAL rewritten without the covered prefix. If the process dies in between, the old WAL is still there with entries past the snapshot, and what to do with them depends on where the snapshot came from:
+  - from local compaction, those entries were acknowledged and must survive;
+  - from a leader that replaced a conflicting log, they are stale and must not come back.
+
+  So the snapshot file stores a `keep_suffix` flag. Load uses it whenever the WAL's `Base` is older than the snapshot. `tests/file_storage_test.cpp` reproduces both sides of that window, and dropping the flag makes the test fail.
+
+## 7. Known gaps
+
+- **Torn writes and bit flips aren't in the simulator.** `FileStorage` is tested against them directly, but the cluster simulator still uses `MemStorage`, where a crash loses exactly the unsynced writes.
 - **No membership changes.**
 - **Snapshots aren't chunked.** They're also produced synchronously on the apply path, which is fine at this scale.
 - **All reads go through the log.** Lease reads would need bounded clock drift, which is exactly the assumption the clock-skew knob is there to break.

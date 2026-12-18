@@ -21,7 +21,7 @@ It didn't start out at zero, though. See [bugs the simulator found](#bugs-the-si
 
 ```
 src/kestrel/engine/   order book, reference book, replicated exchange state machine
-src/kestrel/raft/     Raft as a pure state machine + storage interface
+src/kestrel/raft/     Raft as a pure state machine, storage interface, on-disk WAL
 src/kestrel/sim/      deterministic cluster simulator and invariant checkers
 tools/                kestrel-sim, kestrel-bench
 tests/                unit tests, differential fuzzing, Raft scenarios
@@ -48,6 +48,7 @@ C++20 with no dependencies outside the standard library. Even the test harness i
 - Written as a pure state machine, like etcd/raft. Ticks and messages go in; messages, committed entries and snapshots to install come out. There are no threads, sockets or clocks inside, which is what makes deterministic simulation possible.
 - Implements leader election, log replication with conflict-term hints (it backs up a whole term per round trip), optimistic pipelining for healthy followers, a leader noop on election, PreVote and CheckQuorum (Ongaro's thesis, section 9.6), and snapshot-based log compaction with InstallSnapshot.
 - Storage is an interface with an explicit `sync()`, and the node always syncs before letting any message out. A vote or an append ack is never sent for state that a crash could lose.
+- `FileStorage` is the on-disk version. It has a CRC32C-framed write-ahead log and atomically replaced hard-state and snapshot files (write to a temp file, fsync, rename, fsync the directory). On recovery it cuts off torn tails. It handles the window where a crash lands between replacing the snapshot and rewriting the log, which has a different correct answer for local compaction than for a leader-installed snapshot. It's tested differentially against `MemStorage` with random crash points, by cutting the log at every byte offset, and with bit flips.
 
 **Simulator** (`sim/sim.cpp`)
 - **Faults:** latency, drops, duplicates, partitions (random split, isolated node, one-way "can hear but can't speak"), crashes that throw away unsynced writes, whole-cluster power loss, per-node clock skew, and crashes or isolations aimed at the current leader.
@@ -128,7 +129,8 @@ cmake --build build -j
 
 ## What it doesn't do (yet)
 
-- **No real network transport or disk.** `raft::Node` has no I/O, so this is "only" plumbing, but it's plumbing I haven't written: a TCP event loop and a file-backed WAL with CRCs. The simulator would then need a disk model for torn writes and bit flips, which it doesn't have either; today a crash just loses everything since the last `sync()`.
+- **No network transport.** `raft::Node` has no I/O, so this is "only" a TCP event loop, but it isn't written yet. The cluster runs inside the simulator. A single node can run on real disk through `FileStorage`.
+- **The simulator's disk model is simpler than the real disk.** In the simulator a crash loses exactly what wasn't synced. Torn writes and bit flips are tested directly against `FileStorage`, but the simulator doesn't inject them into a running cluster yet.
 - **Static membership.** No joint consensus or learners.
 - **Snapshots are sent whole.** That's fine for a book with a few thousand orders, but would need chunking for a real one.
 - **One instrument.** A real venue shards instruments across Raft groups.
