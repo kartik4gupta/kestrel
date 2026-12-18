@@ -74,23 +74,22 @@ It didn't start out at zero, though. See [bugs the simulator found](#bugs-the-si
 The same `raft::Node` and `Exchange` objects run in two harnesses. As real processes they sit behind a `poll()` loop with TCP and an on-disk WAL; under test, the simulator drives them with in-memory storage and a network that misbehaves on purpose.
 
 ```mermaid
-flowchart LR
-    subgraph prod["kestreld (one process per node)"]
-        direction TB
-        pl["poll() loop<br/>group commit"] --> node["raft::Node<br/>(no I/O)"]
-        node --> ex["Exchange<br/>OrderBook + session table"]
-        node --> fs[("FileStorage<br/>CRC32C WAL, snapshots")]
+flowchart TB
+    subgraph real["kestreld: real processes"]
+        clients["clients (kestrel-load)"] -->|TCP| pl["poll() loop + group commit"]
+        peers["other kestreld nodes"] <-->|"TCP: Raft messages"| pl
     end
-    clients["clients<br/>kestrel-load"] -->|TCP| pl
-    pl <-->|"TCP: Raft messages"| peers["peer kestreld nodes"]
-
-    subgraph sim["kestrel-sim (one thread, one seed)"]
-        direction TB
-        world["event queue + faults<br/>drops, partitions, crashes, clock skew"] --> snode["raft::Node"]
-        snode --> sex["Exchange"]
-        snode --> ms[("MemStorage<br/>loses unsynced writes")]
+    subgraph test["kestrel-sim: one thread, one seed"]
+        world["event queue + fault injection<br/>drops, partitions, crashes, clock skew"]
         checks["invariant checkers"] -.-> world
     end
+    subgraph core["shared core, no I/O"]
+        node["raft::Node"] --> ex["Exchange<br/>OrderBook + session table"]
+    end
+    pl --> node
+    world --> node
+    node --> fs[("FileStorage<br/>CRC32C WAL + snapshots")]
+    node --> ms[("MemStorage<br/>loses unsynced writes on crash")]
 ```
 
 ## Repository layout
