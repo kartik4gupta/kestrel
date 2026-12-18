@@ -104,6 +104,7 @@ class Node {
     Index next = 1;
     bool probing = true;  // send one batch and wait, until we find the match point
     bool active = false;  // heard from it since the last check-quorum round
+    int snapshot_wait = 0;  // ticks before we may resend a snapshot that's in flight
   };
 
   Term last_term() const { return log_.empty() ? snap_->term : log_.back().term; }
@@ -122,7 +123,7 @@ class Node {
   void handle_snapshot(const Message& m);
 
   void send(Message m);
-  void send_append(NodeId to);
+  void send_append(NodeId to, bool heartbeat = false);
   void broadcast_append();
   void maybe_commit();
   void append_local(Entry e);

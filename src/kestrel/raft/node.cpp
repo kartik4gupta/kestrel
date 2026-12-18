@@ -171,6 +171,8 @@ void Node::tick() {
         }
       }
     }
+    for (auto& [id, pr] : progress_)
+      if (pr.snapshot_wait > 0) --pr.snapshot_wait;
     if (heartbeat_elapsed_ >= cfg_.heartbeat) {
       heartbeat_elapsed_ = 0;
       broadcast_append();
@@ -396,17 +398,38 @@ void Node::handle_snapshot(const Message& m) {
 
 // ---- replication: leader side -----------------------------------------------------
 
-void Node::send_append(NodeId to) {
+void Node::send_append(NodeId to, bool heartbeat) {
   Progress& pr = progress_[to];
   const Index prev = pr.next - 1;
   const auto prev_term = term_at(prev);
   if (!prev_term) {
-    // the entries this follower needs have been compacted away
+    // the entries this follower needs have been compacted away. Send one
+    // snapshot and wait for it: a big snapshot takes a while to ship, and
+    // resending on every heartbeat (which this used to do) buries the
+    // follower in stale copies it keeps re-installing, so it never catches
+    // up. Retransmit only if no answer comes back for a few election timeouts.
+    if (pr.snapshot_wait > 0) {
+      // still a heartbeat, so the follower doesn't time out and start
+      // elections while the snapshot is on its way. It will reject this
+      // (it doesn't have prev yet), which is fine -- but only on the
+      // heartbeat timer: answering each of those rejects with another
+      // heartbeat is an endless ping-pong (kestrel-sim caught it, seed 58).
+      if (!heartbeat) return;
+      Message hb;
+      hb.type = MsgType::Append;
+      hb.to = to;
+      hb.log_index = snap_->index;
+      hb.log_term = snap_->term;
+      hb.commit = commit_;
+      send(std::move(hb));
+      return;
+    }
     Message m;
     m.type = MsgType::InstallSnapshot;
     m.to = to;
     m.snapshot = snap_;
     pr.probing = true;
+    pr.snapshot_wait = cfg_.election_max * 4;
     send(std::move(m));
     return;
   }
@@ -426,7 +449,7 @@ void Node::send_append(NodeId to) {
 
 void Node::broadcast_append() {
   for (NodeId p : cfg_.voters)
-    if (p != cfg_.id) send_append(p);
+    if (p != cfg_.id) send_append(p, /*heartbeat=*/true);
 }
 
 void Node::handle_append_resp(const Message& m) {
@@ -434,6 +457,7 @@ void Node::handle_append_resp(const Message& m) {
   if (it == progress_.end()) return;
   Progress& pr = it->second;
   pr.active = true;
+  if (!m.reject) pr.snapshot_wait = 0;  // the snapshot (if one was in flight) landed
 
   if (m.reject) {
     if (m.index <= pr.match) return;  // stale: we already know it has that index
