@@ -1,10 +1,62 @@
 # kestrel
 
-A limit order book matching engine, replicated with Raft, plus a deterministic simulator whose only job is to break it.
+[![ci](https://github.com/kartik4gupta/kestrel/actions/workflows/ci.yml/badge.svg)](https://github.com/kartik4gupta/kestrel/actions/workflows/ci.yml)
+![C++20](https://img.shields.io/badge/C%2B%2B-20-blue)
+![license: MIT](https://img.shields.io/badge/license-MIT-green)
+
+**A limit order book matching engine, replicated with Raft, plus a deterministic simulator whose only job is to break it.**
 
 An exchange's matching engine is a deterministic state machine: same orders in the same sequence, same fills out. That makes it a natural fit for state machine replication. Put the order stream in a Raft log and every replica rebuilds the same book. The hard part isn't writing that. The hard part is believing it still works when the leader dies halfway through replicating a fill, a client retries an order nobody acknowledged, and one node's clock runs 40% fast.
 
 So most of this repo is about the believing part. Everything runs inside a single-threaded discrete-event simulator, in the spirit of FoundationDB and TigerBeetle. Network delay, packet loss, duplication, partitions, crashes that lose unsynced writes, clock skew and client behaviour all come from one seed. Every run is reproducible exactly from that seed, and invariant checkers watch every step.
+
+## At a glance
+
+| | |
+|---|---|
+| **Simulation** | 10,000 swarm seeds, 0 failures: 450,000 simulated cluster-seconds, 333k injected crashes, 84k partitions, 151k leader elections |
+| **Bugs found** | 3 real Raft bugs (a livelock under clock skew, a follower stuck at a higher term, a message amplification loop), each fixed in a commit naming the seed |
+| **Checker sanity** | planted bugs get caught: missing dedup in 953 / 1000 seeds, a forgotten vote in 44 / 5000, Raft's Figure 8 in 1 / 8000 |
+| **Order book** | 27.0M ops/s with 375ns p99.9 on a thin book; on a 120k-order book 4-5x the throughput of a `std::map` baseline, with p99.9 1.47µs vs 17.4µs |
+| **Real cluster** | 3 processes over TCP on a CRC-framed WAL; `kill -9` of the leader under load, every retried order executed exactly once, all nodes converge to one digest |
+| **Engineering** | C++20, no dependencies; 50 tests incl. differential fuzzing; CI on GCC + Clang, release + ASan/UBSan, plus a seed sweep and the failover demo |
+
+## Contents
+
+- [Quick start](#quick-start)
+- [Architecture](#architecture)
+- [How it's built](#how-its-built)
+- [Bugs the simulator found](#bugs-the-simulator-found)
+- [Does the checker actually catch anything?](#does-the-checker-actually-catch-anything)
+- [Order book performance](#order-book-performance)
+- [The real cluster](#the-real-cluster)
+- [What it doesn't do (yet)](#what-it-doesnt-do-yet)
+- [References](#references)
+
+## Quick start
+
+```
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+./build/kestrel-tests                         # unit + fuzz + raft + sim smoke, ~2s
+./build/kestrel-sim --seeds 0:1000            # swarm sweep
+./build/kestrel-sim --seed 349 --trace        # replay one run
+./build/kestrel-sim --seeds 0:500 --bug no-dedup
+./build/kestrel-bench --profile deep --reference
+```
+
+Run a 3-node cluster on localhost:
+
+```
+CL=1=127.0.0.1:7001,2=127.0.0.1:7002,3=127.0.0.1:7003
+for i in 1 2 3; do ./build/kestreld --id $i --cluster $CL --data ./data/n$i & done
+./build/kestrel-load --cluster $CL --clients 16 --duration 10
+./build/kestrel-load --cluster $CL --status
+```
+
+`-DKESTREL_SANITIZE=ON` builds with ASan and UBSan. On every push, CI runs the tests in both configurations, a seed sweep, a determinism check, and the kill-9 failover demo against real processes.
+
+A 10,000-seed sweep looks like this:
 
 ```
 $ kestrel-sim --seeds 0:10000
@@ -17,24 +69,31 @@ simulated 450000 cluster-seconds in 203.0s wall (2217x real time, 2 threads)
 
 It didn't start out at zero, though. See [bugs the simulator found](#bugs-the-simulator-found).
 
-The same `raft::Node` and `Exchange` also run as real processes over TCP, with an on-disk WAL. Here is a 3-node cluster losing its leader to `kill -9` under load (`scripts/failover_demo.sh`):
+## Architecture
 
+The same `raft::Node` and `Exchange` objects run in two harnesses. As real processes they sit behind a `poll()` loop with TCP and an on-disk WAL; under test, the simulator drives them with in-memory storage and a network that misbehaves on purpose.
+
+```mermaid
+flowchart LR
+    subgraph prod["kestreld (one process per node)"]
+        direction TB
+        pl["poll() loop<br/>group commit"] --> node["raft::Node<br/>(no I/O)"]
+        node --> ex["Exchange<br/>OrderBook + session table"]
+        node --> fs[("FileStorage<br/>CRC32C WAL, snapshots")]
+    end
+    clients["clients<br/>kestrel-load"] -->|TCP| pl
+    pl <-->|"TCP: Raft messages"| peers["peer kestreld nodes"]
+
+    subgraph sim["kestrel-sim (one thread, one seed)"]
+        direction TB
+        world["event queue + faults<br/>drops, partitions, crashes, clock skew"] --> snode["raft::Node"]
+        snode --> sex["Exchange"]
+        snode --> ms[("MemStorage<br/>loses unsynced writes")]
+        checks["invariant checkers"] -.-> world
+    end
 ```
-t=  4.0s    23657 ops/s  p50   0.62ms  p99    1.79ms  retries 0  redirects 10  leader n1
->>> kill -9 leader n1
-t=  5.0s    19043 ops/s  p50   0.47ms  p99    1.28ms  retries 16  redirects 10  leader n2
-t=  6.0s    31129 ops/s  p50   0.49ms  p99    1.31ms  retries 16  redirects 10  leader n2
->>> restarting n1 from its data directory
-...
-380792 ops acked in 14.0s (27199 ops/s), 16 clients
-latency: p50 0.53ms  p90 0.78ms  p99 1.63ms  max 402.53ms
-timeouts/retries 16, not-leader redirects 10, answered from session table 16
-all 3 nodes converged: applied 380825, digest e5df3d198b1574f4
-```
 
-All 16 requests in flight at the time of the kill had already reached a majority. The new leader committed them, and the clients' retries were answered from the session table, so each order executed exactly once.
-
-## Layout
+## Repository layout
 
 ```
 src/kestrel/engine/   order book, reference book, replicated exchange state machine
@@ -49,7 +108,7 @@ docs/design.md        the longer version of this README
 
 C++20 with no dependencies outside the standard library. Even the test harness is ~80 lines in `tests/test.hpp`.
 
-## The pieces
+## How it's built
 
 **Order book** (`engine/order_book.*`)
 - Price-time priority, GTC / IOC / FOK, post-only, cancel and cancel/replace (shrinking keeps queue position; anything else loses it), and cancel-resting self-trade prevention.
@@ -97,7 +156,7 @@ These are real bugs in this code, found while building it. Each fix commit names
 
 The first 3,000 seeds with a fixed environment all passed, and so did 300 seeds with a planted bug. That told me the environment was too tame, not that the code was right. Swarm testing found the first six failures within 1,000 seeds.
 
-## Does the checker actually catch things?
+## Does the checker actually catch anything?
 
 A simulator that never fails proves nothing on its own, so `--bug` plants known mistakes:
 
@@ -132,33 +191,28 @@ Machine: a shared 2-vCPU cloud VM (Xeon @ 2.30GHz), GCC 13.3, `-O3`, single-thre
 
 One lesson from getting here: the first version was barely faster than `std::map`. The id hash table was preallocated for the worst case (2M slots for 1M max orders) while only about 2k orders were ever live, so every probe was a cache miss. It now grows on demand.
 
-## Running a real cluster
+## The real cluster
+
+Here is a 3-node cluster losing its leader to `kill -9` under load (`scripts/failover_demo.sh`):
 
 ```
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
-CL=1=127.0.0.1:7001,2=127.0.0.1:7002,3=127.0.0.1:7003
-for i in 1 2 3; do ./build/kestreld --id $i --cluster $CL --data ./data/n$i & done
-./build/kestrel-load --cluster $CL --clients 16 --duration 10
-./build/kestrel-load --cluster $CL --status
+t=  4.0s    23657 ops/s  p50   0.62ms  p99    1.79ms  retries 0  redirects 10  leader n1
+>>> kill -9 leader n1
+t=  5.0s    19043 ops/s  p50   0.47ms  p99    1.28ms  retries 16  redirects 10  leader n2
+t=  6.0s    31129 ops/s  p50   0.49ms  p99    1.31ms  retries 16  redirects 10  leader n2
+>>> restarting n1 from its data directory
+...
+380792 ops acked in 14.0s (27199 ops/s), 16 clients
+latency: p50 0.53ms  p90 0.78ms  p99 1.63ms  max 402.53ms
+timeouts/retries 16, not-leader redirects 10, answered from session table 16
+all 3 nodes converged: applied 380825, digest e5df3d198b1574f4
 ```
+
+All 16 requests in flight at the time of the kill had already reached a majority. The new leader committed them, and the clients' retries were answered from the session table, so each order executed exactly once.
 
 `kestreld` is a single-threaded `poll()` loop around the same `raft::Node` and `Exchange` the simulator drives, with `FileStorage` underneath. Client requests that arrive in the same loop iteration are proposed as one batch (group commit: one fsync, one round of appends). `kestrel-load` keeps one request outstanding per client and retries the same `(client, seq)` on another node after a not-leader reply or a 400ms timeout. When the run ends it waits for every node to report the same applied index and state digest.
 
 On the 2-vCPU VM above, with all three nodes on one machine, a 16-client run sustains about 25k replicated orders/s at 0.6ms p50 and 1.8ms p99. Treat that as the cost of the software path (Raft, TCP, the exchange), not of durability: `fdatasync` in this sandbox returns in about 0.1µs, so it clearly isn't reaching a physical disk. On a real SSD each fsync costs tens of microseconds to milliseconds, which is what group commit is for.
-
-## Building
-
-```
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
-./build/kestrel-tests                         # unit + fuzz + raft + sim smoke, ~2s
-./build/kestrel-sim --seeds 0:1000            # swarm sweep
-./build/kestrel-sim --seed 349 --trace        # replay one run
-./build/kestrel-sim --seeds 0:500 --bug no-dedup
-./build/kestrel-bench --profile deep --reference
-```
-
-`-DKESTREL_SANITIZE=ON` builds with ASan and UBSan. On every push, CI runs the tests in both configurations, a seed sweep, a determinism check, and the kill-9 failover demo against real processes.
 
 ## What it doesn't do (yet)
 
