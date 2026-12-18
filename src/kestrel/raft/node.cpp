@@ -457,13 +457,19 @@ void Node::handle_append_resp(const Message& m) {
     return;
   }
 
+  if (m.index < pr.match) return;  // stale ack, a newer one already arrived
+  // any fresh success means the logs agree up to m.index, so probing is over
+  // even if match didn't move. I used to leave probing only when match grew
+  // and also resend on every ack while probing: with an empty log (match
+  // stays 0) that's an endless append/ack loop per follower, and every
+  // duplicated packet started another one. (simulator, --bug skip-noop seed 58)
+  pr.probing = false;
   if (m.index > pr.match) {
     pr.match = m.index;
-    pr.probing = false;
     maybe_commit();
   }
   if (pr.next <= m.index) pr.next = m.index + 1;
-  if (pr.next <= last_index() || pr.probing) send_append(m.from);
+  if (pr.next <= last_index()) send_append(m.from);
 }
 
 void Node::maybe_commit() {
