@@ -86,7 +86,7 @@ A simulator that never fails proves nothing on its own, so `--bug` plants known 
 | `no-dedup`: state machine re-executes retried commands | exactly-once | 953 / 1000 |
 | `forget-vote`: votedFor not persisted, so a restarted node can vote twice in a term | election safety | 44 / 5000 |
 | `commit-old-terms` + `skip-noop`: commit old-term entries by counting replicas (Raft paper, Figure 8) | state machine safety | 1 / 8000 |
-| `commit-old-terms` alone | none | 0 / 2000 |
+| `commit-old-terms` alone | none | 0 / 4000 |
 
 Figure 8 is the humbling one. Random search reaches that interleaving about once in 8,000 seeds, and with the leader noop in place I haven't seen it at all, which is a pretty good argument for the noop. Since search alone can't be trusted with it, `tests/raft_test.cpp` builds the Figure 8 scenario by hand and checks that only the buggy rule commits the entry.
 
