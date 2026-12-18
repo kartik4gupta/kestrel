@@ -61,10 +61,10 @@ A 10,000-seed sweep looks like this:
 ```
 $ kestrel-sim --seeds 0:10000
 seeds 0..9999: 0 of 10000 failed
-simulated 450000 cluster-seconds in 203.0s wall (2217x real time, 2 threads)
-  events 902357688, messages 544559585 (22060295 dropped), crashes 333474, partitions 84274
-  leaders elected 151423, highest term 275, highest commit 35354406, snapshots installed 502667
-  client ops acked 34424942, retries 6420117, deduplicated 779060, filled qty 56822156
+simulated 450000 cluster-seconds in 213.6s wall (2107x real time, 2 threads)
+  events 897721803, messages 540187529 (21896261 dropped), crashes 333797, partitions 83904
+  leaders elected 151434, highest term 275, highest commit 35298835, snapshots installed 480487
+  client ops acked 34368067, retries 6427765, deduplicated 780340, filled qty 56738536
 ```
 
 It didn't start out at zero, though. See [bugs the simulator found](#bugs-the-simulator-found).
@@ -152,6 +152,7 @@ These are real bugs in this code, found while building it. Each fix commit names
 | 2 | Cluster never elects a leader again after all faults heal (livelock) | 1003, 1744, 3757 | One node had a stale log and a 40% fast clock, so it kept starting elections it couldn't win. `become_follower` reset the election timer on every higher term, which kept pushing back the nodes that *could* win. Figure 2 of the paper only resets on leader contact or when granting a vote. |
 | 3 | Event queue explodes 0.4s into the run | 58 with `--bug skip-noop` | A probing follower's ack didn't end probing unless match grew (with an empty log it never grows), and every ack triggered a resend: an endless append/ack loop, plus one more for every duplicated packet. Clean runs had been running smaller versions of it all along. The fix made 1000-seed sweeps 4x faster and cut message volume by about 40%. |
 | 4 | "n3 applied 1306 but commit is 1307" at the end of a run | 365 | Not a Raft bug: the checker sampled the end state while the last heartbeat was in flight. It now waits up to 10s for the cluster to quiesce. |
+| 5 | A follower that needs a snapshot never finishes catching up when the transfer is slow | found by [kestrel-medic](https://github.com/kartik4gupta/kestrel-medic), which models a 3s snapshot transfer | The leader resent `InstallSnapshot` on every heartbeat, so each copy restarted the transfer. Now there is one snapshot in flight per follower, with empty heartbeats in the meantime so the follower doesn't start an election. The first version of that fix sent the keep-alive on every append and ping-ponged with the follower's reject (seed 58 again). |
 
 The first 3,000 seeds with a fixed environment all passed, and so did 300 seeds with a planted bug. That told me the environment was too tame, not that the code was right. Swarm testing found the first six failures within 1,000 seeds.
 
