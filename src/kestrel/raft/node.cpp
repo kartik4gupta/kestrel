@@ -191,10 +191,16 @@ void Node::step(const Message& m) {
       become_follower(m.term, from_leader ? m.from : kNobody);
     }
   } else if (m.term < term_) {
-    if ((cfg_.check_quorum || cfg_.pre_vote) && m.type == MsgType::Append) {
-      // tell a stale leader about the newer term so it steps down. without
-      // this a node partitioned with an old leader can get stuck: pre-vote
-      // keeps it from ever bumping its own term.
+    if ((cfg_.check_quorum || cfg_.pre_vote) &&
+        (m.type == MsgType::Append || m.type == MsgType::InstallSnapshot)) {
+      // tell a stale leader about the newer term so it steps down. with
+      // check-quorum the rest of the cluster ignores our vote requests while
+      // that leader is alive, so this reply is the only way out.
+      //
+      // InstallSnapshot has to be covered too: a leader that is probing us
+      // sends nothing else, so if we only answered Append we'd sit at a higher
+      // term forever while it kept resending the snapshot. (found by the
+      // simulator, seed 349)
       Message r;
       r.type = MsgType::AppendResp;
       r.to = m.from;
