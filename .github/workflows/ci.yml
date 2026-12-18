@@ -1,0 +1,58 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "17 3 * * *"  # nightly: a big sweep over seeds nobody has run yet
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+        config: [release, asan]
+    steps:
+      - uses: actions/checkout@v4
+      - name: configure
+        run: |
+          if [ "${{ matrix.config }}" = asan ]; then
+            CXX=${{ matrix.compiler }} cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DKESTREL_SANITIZE=ON
+          else
+            CXX=${{ matrix.compiler }} cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          fi
+      - name: build
+        run: cmake --build build -j
+      - name: unit tests
+        run: ./build/kestrel-tests
+      - name: simulator sweep
+        if: matrix.config == 'release' && github.event_name != 'schedule'
+        run: ./build/kestrel-sim --seeds 0:2000
+      - name: determinism
+        if: matrix.config == 'release' && github.event_name != 'schedule'
+        run: ./build/kestrel-sim --seeds 5000:5200 --check-determinism
+      - name: the checker still catches a planted bug
+        if: matrix.config == 'release' && github.event_name != 'schedule'
+        run: |
+          if ./build/kestrel-sim --seeds 0:20 --bug no-dedup; then
+            echo "planted no-dedup bug went unnoticed"; exit 1
+          fi
+      - name: sanitizer sweep
+        if: matrix.config == 'asan' && github.event_name != 'schedule'
+        run: ./build/kestrel-sim --seeds 0:40
+      - name: bench smoke
+        if: matrix.config == 'release' && github.event_name != 'schedule'
+        run: ./build/kestrel-bench --ops 300000 --reference
+
+  nightly:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
+      - name: sweep fresh seeds
+        run: |
+          start=$(( GITHUB_RUN_NUMBER * 20000 + 100000 ))
+          ./build/kestrel-sim --seeds ${start}:$(( start + 20000 ))
