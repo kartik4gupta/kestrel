@@ -685,14 +685,18 @@ class World {
 
   // ---- end-of-run checks ----------------------------------------------------------------
 
-  void final_checks() {
-    done_ = true;
+  // After the settle period the cluster has to go quiet: no client waiting,
+  // a leader, every replica applied up to the same commit index with the same
+  // digest. Work can legitimately still be in flight at the exact end time (a
+  // retry that lands at 44.99s), so keep checking every 100ms for up to
+  // kGraceUs before calling it a liveness failure.
+  static constexpr uint64_t kGraceUs = 10'000'000;
+
+  std::string unconverged() {
     for (const Client& c : clients_) {
-      if (c.waiting) {
-        fail(fmt("liveness: client %" PRIu64 " seq %" PRIu64 " sent at %.3fs never completed", c.id, c.seq,
-                 static_cast<double>(c.invoked) / 1e6));
-        return;
-      }
+      if (c.waiting)
+        return fmt("client %" PRIu64 " seq %" PRIu64 " sent at %.3fs never completed", c.id, c.seq,
+                   static_cast<double>(c.invoked) / 1e6);
     }
     bool have_leader = false;
     Index commit = 0;
@@ -700,23 +704,36 @@ class World {
       if (s.node->role() == raft::Role::Leader) have_leader = true;
       commit = std::max(commit, s.node->commit_index());
     }
-    if (!have_leader) {
-      fail("liveness: no leader after the settle period");
-      return;
-    }
+    if (!have_leader) return "no leader";
     uint64_t digest = 0;
     for (Server& s : servers_) {
-      if (s.sm->applied() != commit) {
-        fail(fmt("liveness: n%u applied %" PRIu64 " but commit is %" PRIu64, s.id, s.sm->applied(), commit));
-        return;
-      }
+      if (s.sm->applied() != commit)
+        return fmt("n%u applied %" PRIu64 " but commit is %" PRIu64, s.id, s.sm->applied(), commit);
       if (digest == 0) digest = s.sm->digest();
-      else if (digest != s.sm->digest()) {
-        fail(fmt("convergence: n%u has a different state digest at index %" PRIu64, s.id, commit));
-        return;
-      }
+      else if (digest != s.sm->digest()) return fmt("n%u has a different state digest at index %" PRIu64, s.id, commit);
     }
-    check_linearizable();
+    return {};
+  }
+
+  void final_checks() {
+    if (end_at_ == 0) end_at_ = now_;
+    const std::string problem = unconverged();
+    if (problem.empty()) {
+      done_ = true;
+      check_linearizable();
+      return;
+    }
+    if (problem.find("different state digest") != std::string::npos) {
+      // replicas at the same index with different state never fixes itself
+      fail("convergence: " + problem);
+      return;
+    }
+    if (now_ - end_at_ >= kGraceUs) {
+      fail(fmt("liveness: still not converged %.0fs after the settle period: ", static_cast<double>(kGraceUs) / 1e6) +
+           problem);
+      return;
+    }
+    schedule(100'000, make(Kind::End));
   }
 
   // For a replicated log, linearizability boils down to: the log order must
@@ -749,6 +766,7 @@ class World {
   uint64_t now_ = 0;
   uint64_t order_ = 0;
   bool done_ = false;
+  uint64_t end_at_ = 0;
   std::vector<Ev> heap_;
   std::vector<Server> servers_;
   std::vector<Client> clients_;
