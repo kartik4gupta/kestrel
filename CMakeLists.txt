@@ -27,11 +27,17 @@ add_library(kestrel
   src/kestrel/engine/reference_book.cpp
   src/kestrel/engine/exchange.cpp
   src/kestrel/raft/node.cpp
+  src/kestrel/sim/sim.cpp
 )
 target_include_directories(kestrel PUBLIC src)
 
+find_package(Threads REQUIRED)
+
 add_executable(kestrel-bench tools/bench_main.cpp)
 target_link_libraries(kestrel-bench PRIVATE kestrel)
+
+add_executable(kestrel-sim tools/sim_main.cpp)
+target_link_libraries(kestrel-sim PRIVATE kestrel Threads::Threads)
 
 enable_testing()
 add_executable(kestrel-tests
@@ -42,6 +48,7 @@ add_executable(kestrel-tests
   tests/book_fuzz_test.cpp
   tests/exchange_test.cpp
   tests/raft_test.cpp
+  tests/sim_test.cpp
 )
 target_link_libraries(kestrel-tests PRIVATE kestrel)
 add_test(NAME unit COMMAND kestrel-tests)
