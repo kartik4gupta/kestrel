@@ -71,6 +71,9 @@ class Node {
 
   // Appends a command if this node is leader. Returns its index, or 0.
   Index propose(std::string data);
+  // Group commit: append several commands with one sync and one round of
+  // Append messages. Returns the index of the first, or 0 if not leader.
+  Index propose_batch(std::vector<std::string> data);
 
   // If a snapshot arrived from the leader (or was loaded at startup) the state
   // machine must be reset to it before applying anything else.

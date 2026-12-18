@@ -486,26 +486,34 @@ void Node::maybe_commit() {
 }
 
 Index Node::propose(std::string data) {
-  if (role_ != Role::Leader) return 0;
-  Entry e;
-  e.term = term_;
-  e.index = last_index() + 1;
-  e.kind = EntryKind::Normal;
-  e.data = std::move(data);
-  const Index idx = e.index;
-  append_local(std::move(e));
-  progress_[cfg_.id].match = idx;
+  std::vector<std::string> one;
+  one.push_back(std::move(data));
+  return propose_batch(std::move(one));
+}
+
+Index Node::propose_batch(std::vector<std::string> data) {
+  if (role_ != Role::Leader || data.empty()) return 0;
+  const Index first = last_index() + 1;
+  for (std::string& d : data) {
+    Entry e;
+    e.term = term_;
+    e.index = last_index() + 1;
+    e.kind = EntryKind::Normal;
+    e.data = std::move(d);
+    append_local(std::move(e));
+  }
+  progress_[cfg_.id].match = last_index();
   if (cfg_.voters.size() == 1) {
     maybe_commit();
   } else {
     for (NodeId p : cfg_.voters) {
       if (p == cfg_.id) continue;
       const Progress& pr = progress_[p];
-      if (!pr.probing && pr.next == idx) send_append(p);
+      if (!pr.probing && pr.next == first) send_append(p);
     }
   }
   flush();
-  return idx;
+  return first;
 }
 
 // ---- application interface ----------------------------------------------------
