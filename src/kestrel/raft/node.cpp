@@ -75,10 +75,17 @@ void Node::become_follower(Term term, NodeId leader) {
     vote_ = kNobody;
     persist_hard_state();
   }
+  const bool was_leader = role_ == Role::Leader;
   role_ = Role::Follower;
   leader_ = leader;
   votes_.clear();
-  reset_election_timer();
+  // Only reset the election timer when we actually heard from a leader (or
+  // stopped being one). Figure 2 in the paper is precise about this and I
+  // wasn't: resetting on *any* higher term let a node with a stale log and a
+  // fast clock livelock the cluster -- it kept starting elections it could
+  // never win, and every vote request pushed everyone else's timer back so
+  // the nodes that could win never got to try. (simulator, seed 1003)
+  if (leader != kNobody || was_leader) reset_election_timer();
 }
 
 void Node::become_leader() {
