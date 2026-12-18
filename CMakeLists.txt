@@ -34,6 +34,7 @@ add_executable(kestrel-tests
   tests/bitmap_test.cpp
   tests/id_map_test.cpp
   tests/order_book_test.cpp
+  tests/book_fuzz_test.cpp
 )
 target_link_libraries(kestrel-tests PRIVATE kestrel)
 add_test(NAME unit COMMAND kestrel-tests)
