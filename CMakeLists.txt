@@ -28,6 +28,9 @@ add_library(kestrel
 )
 target_include_directories(kestrel PUBLIC src)
 
+add_executable(kestrel-bench tools/bench_main.cpp)
+target_link_libraries(kestrel-bench PRIVATE kestrel)
+
 enable_testing()
 add_executable(kestrel-tests
   tests/test_main.cpp
